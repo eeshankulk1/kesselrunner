@@ -138,6 +138,49 @@ test("a train of one whose head holds main merges its own PR; a squash repo land
   assert.ok(s.calls.some((c) => c.join(" ") === `pr merge 2 --squash --match-head-commit ${pushed}`));
 });
 
+test("a squash leaves skip-CI marker lines out of the merge message, so the merge starts its workflows", async (t) => {
+  const marked = "feat: a\n\nWhy it changed.\n\nCo-Authored-By: Someone <s@example.com>\n\n[skip ci]";
+  const merges = (sb) => sb.gh().calls.filter((c) => c[0] === "pr" && c[1] === "merge");
+  // A second commit (the worklog number) after the marked one, landed green as it is and through a train of one.
+  for (const green of [true, false]) {
+    await t.test(green ? "a green PR" : "a train of one", (t) => {
+      const sb = repo(t, { green, manifest: { release: { merge: "squash" } } });
+      const a = shipper(sb, "feat-a", { "src/a.js": "from a\n" });
+      git(a.wt, "commit", "-q", "--amend", "-m", marked);
+      git(a.wt, "commit", "-q", "--allow-empty", "-m", "worklog: PR number");
+      git(a.wt, "push", "-q", "--force");
+      a.q("add");
+      sb.lander();
+      assert.equal(prOf(sb, 1).state, "MERGED");
+      assert.equal(git(sb.origin, "log", "-1", "--format=%B", "main"),
+        "feat-a (#1)\n\n* feat: a\n\nWhy it changed.\n\nCo-Authored-By: Someone <s@example.com>\n\n* worklog: PR number");
+    });
+  }
+  await t.test("one commit: its body without the marker, the subject GitHub's own", (t) => {
+    const sb = repo(t, { green: true, manifest: { release: { merge: "squash" } } });
+    const a = shipper(sb, "feat-a", { "src/a.js": "from a\n" });
+    git(a.wt, "commit", "-q", "--amend", "-m", marked);
+    git(a.wt, "push", "-q", "--force");
+    a.q("add");
+    sb.lander();
+    assert.equal(merges(sb)[0].at(-1), "Why it changed.\n\nCo-Authored-By: Someone <s@example.com>");
+    assert.ok(!merges(sb)[0].includes("--subject"));
+  });
+  await t.test("a repo that squashes with the PR's body, and a merge-commit repo, merge as before", (t) => {
+    for (const [method, squashMessage] of [["squash", "PR_BODY"], ["merge", undefined]]) {
+      const sb = repo(t, { green: true, manifest: { release: { merge: method } } });
+      sb.setGh((s) => { s.squashMessage = squashMessage; });
+      const a = shipper(sb, "feat-a", { "src/a.js": "from a\n" });
+      git(a.wt, "commit", "-q", "--amend", "-m", marked);
+      git(a.wt, "push", "-q", "--force");
+      a.q("add");
+      sb.lander();
+      assert.equal(merges(sb).length, 1);
+      assert.ok(!merges(sb)[0].includes("--body"), method);
+    }
+  });
+});
+
 test("a green PR lands as it is: no tree built, no suite run, no check waited on, even when main moved since it was cut", (t) => {
   const sb = repo(t, {
     green: true,

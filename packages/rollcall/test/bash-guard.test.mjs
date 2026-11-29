@@ -175,6 +175,19 @@ test("deletions reads rm, find -delete and loops, and says when it cannot see th
   assert.deepEqual(deletions(`if true; then rm "$(pwd)/x"; fi; ls | xargs rm`, "/r"), [null, null]);
   assert.deepEqual(deletions(`while read p; do rm -rf -- "$p"; done < ${T}/p/me/list`, "/r"), [null]);
   assert.deepEqual(deletions(`rm ${T}/p/$x/../..`, "/r"), [null], "a .. after a variable can climb anywhere");
+  assert.deepEqual(deletions(`S=${T}/p/me/scratchpad; cd "$S" && rm -rf out`, "/r"), [`${T}/p/me/scratchpad/out`], "cd follows the command's own variable");
+  assert.deepEqual(deletions(`export S=${T}/p; cd \${S}/me && rm -rf out`, "/r"), [`${T}/p/me/out`]);
+  assert.deepEqual(deletions(`S=${T}/p/me; (S=/a; cd /b); cd "$S" && rm -rf out`, "/r"), [`${T}/p/me/out`], "a subshell's assignment ends with it");
+  assert.deepEqual(deletions(`cd -P -- ${T}/p/me && rm -rf out`, "/r"), [`${T}/p/me/out`], "cd options are not the directory");
+  assert.deepEqual(deletions(`S=${T}/p/me && cd "$S" && rm -rf out`, "/r"), [`${T}/p/me/out`]);
+  assert.deepEqual(deletions(`ls | wc -l; sleep 1 &\nS=${T}/p/me\ncd "$S" && for f in a b; do rm -f "$f"; done`, "/r"), [null], "the loop's own variable stays unknown");
+  for (const cmd of [
+    `S=/a; [ -d x ] && S=/b; cd "$S" && rm -rf out`, `S=/a; true ||\nS=/b; cd "$S" && rm -rf out`, `S=/a; echo | S=/b; cd "$S" && rm -rf out`, `S=/a; S=/b & cd "$S" && rm -rf out`,
+    `S=/a\nif x; then\nS=/b\nfi\ncd "$S" && rm -rf out`, `S=/a; f() { cd "$S" && rm -rf out; }; S=/b; f`, `S=/a; select S in b; do cd "$S" && rm -rf out; done`, `S=/a; builtin eval 'S=/b'; cd "$S" && rm -rf out`,
+    `cd "$S" && rm -rf out`, `cd "$HOME/x" && rm -rf out`, `S=$(mktemp -d); cd "$S" && rm -rf out`, `S=/a/$x; cd "$S" && rm -rf out`, `S=; cd $S && rm -rf out`,
+    `S=/a; for S in ${T}/*; do cd "$S" && rm -rf out; done`, `S=/a; read -r S < f; cd "$S" && rm -rf out`, `S=/a; unset S; cd "$S" && rm -rf out`, `S=/a; declare S=/b; cd "$S" && rm -rf out`,
+    `S=${T}/p/me; cd '$S' && rm -rf out`, `S=${T}/p/me; cd \\$S && rm -rf out`, `S=${T}/p/me; S+=/../..; cd "$S" && rm -rf out`, `S=${T}/p/me; eval 'S=/a'; cd "$S" && rm -rf out`, `S=${T}/p/me; printf -v S x; cd "$S" && rm -rf out`, `S=${T}/p/me; f() ( cd "$S" && rm -rf out ); S=/a; f`, `S=${T}/p/me; echo $((S=1)); cd "$S" && rm -rf out`,
+  ]) assert.deepEqual(deletions(cmd, "/r"), [null], cmd);
 });
 
 test("a deletion that reaches another live session's Claude temp folder is denied; ended sessions' and its own pass", async (t) => {

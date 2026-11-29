@@ -384,6 +384,44 @@ test("a picture attached to a pick reaches the worker as a saved path; words mea
   await until(() => w.claude.prompts().includes(words), { timeout: 5000 });
 });
 
+test("a picture pasted into a typed line reaches the worker as a saved path, whether the line names the task or is relayed", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
+  const w = world(t);
+  assert.equal(w.start(["t1"]).code, 0);
+  await until(() => w.task().worker?.alive && !w.task().worker.busy, { timeout: 5000 });
+  const transcript = w.sup.payload("UserPromptSubmit").transcript_path;
+  write(transcript, "");
+  /** The line's entry as Claude Code writes it, after the hook; `queued`: typed while a turn ran. */
+  const entry = (text, ids, data, { queued = false, at = Date.now() } = {}) => {
+    const blocks = [{ type: "text", text }, ...data.map((d) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(d).toString("base64") } }))];
+    const e = queued ? { type: "attachment", attachment: { type: "queued_command", prompt: blocks, imagePasteIds: ids } } : { type: "user", message: { content: blocks }, imagePasteIds: ids };
+    appendFileSync(transcript, `${JSON.stringify({ ...e, timestamp: new Date(at).toISOString() })}\n`);
+  };
+  const saved = async () => {
+    const said = await until(() => w.claude.prompts().map((p) => /The owner's picture from their last line: (\S+\.png)/.exec(p)?.[1]).filter((p) => p && !seen.has(p))[0], { timeout: 8000 });
+    seen.add(said);
+    return readFileSync(said, "utf8");
+  };
+  const seen = new Set();
+
+  // An older line with the same paste number is not this one's.
+  entry("like this [Image #1]", [1], ["old picture"], { at: Date.now() - 3_600_000 });
+  // Nor is a recent line with that number and other words, there before this line's own entry is.
+  entry("@leia not that [Image #1]", [1], ["another line's picture"], { at: Date.now() - 30_000 });
+  assert.equal(routed(w.sup.prompt("@yoda like this [Image #1]")), "→ yoda · chat header: typed into its worker");
+  await until(() => w.claude.prompts().some((p) => p.startsWith("like this [Image #1]") && p.includes("Their picture comes next")), { timeout: 5000 });
+  assert.equal(w.task().words.at(-1).text, "like this [Image #1]", "the record keeps the words alone");
+  entry("@yoda like this [Image #1]", [1], ["first picture"]);
+  assert.equal(await saved(), "first picture");
+
+  // A line to the supervisor, relayed: only the picture its part names goes.
+  w.sup.prompt("for the header, [Image #3] not [Image #2]");
+  entry("for the header, [Image #3] not [Image #2]", [2, 3], ["second picture", "third picture"], { queued: true });
+  const relayed = w.sup.cli(["task", "relay", "t1", "-"], { input: "for the header, [Image #3]" });
+  assert.equal(relayed.code, 0, relayed.stderr);
+  assert.equal(await saved(), "third picture");
+  assert.equal(w.task().words.at(-1).text, "for the header, [Image #3]");
+});
+
 test("a pick says which question it answers, and words of the owner's own under Other say so", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
   const w = world(t);
   assert.equal(w.start(["t1"]).code, 0);

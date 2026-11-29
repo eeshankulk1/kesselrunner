@@ -212,6 +212,27 @@ function greenWay(c, m, base, e) {
   return "land";
 }
 
+// A line that is only one of the markers GitHub skips workflows for.
+const SKIP_CI = /^\s*\[(skip ci|ci skip|no ci|skip actions|actions skip)\]\s*$/i;
+
+/**
+ * The `--body` arguments for squashing `base..head`. GitHub's squash body is the commit messages, and a skip-CI
+ * line in it (pr-create puts one on a first commit) keeps every workflow from starting on the merge. So where
+ * one is there, the same body without those lines; else nothing, and GitHub writes it. The subject stays GitHub's.
+ */
+function squashBody(main, method, base, head) {
+  if (method !== "squash") return [];
+  const log = gitSync(main, ["log", "--reverse", "--topo-order", "--format=%B%x00", `${base}..${head}`]).stdout ?? "";
+  const messages = list(log, "\0").map((s) => s.trim()).filter(Boolean);
+  if (!messages.some((s) => s.split("\n").some((l) => SKIP_CI.test(l)))) return [];
+  // A repo set to squash with the PR's body, or none, does not take its body from the commits.
+  if (["PR_BODY", "BLANK"].includes(gh(main, ["api", "repos/{owner}/{repo}", "--jq", ".squash_merge_commit_message"]).out.trim())) return [];
+  const clean = messages.map((s) => s.split("\n").filter((l) => !SKIP_CI.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim());
+  // As GitHub writes it: one commit gives its body, several a bullet each.
+  const body = clean.length === 1 ? clean[0].split("\n").slice(1).join("\n").trim() : clean.filter(Boolean).map((s) => `* ${s}`).join("\n\n");
+  return ["--body", body];
+}
+
 /** What gh says when GitHub itself will not merge a PR as it is. */
 const REFUSED = /not mergeable|base branch policy|protected branch|up to date|behind|required status|review/i;
 
@@ -227,7 +248,7 @@ async function landGreen(c, e, method, base) {
     return q.seq;
   })?.out;
   try {
-    const r = gh(main, ["pr", "merge", String(e.pr), `--${method}`, "--match-head-commit", e.head]);
+    const r = gh(main, ["pr", "merge", String(e.pr), `--${method}`, "--match-head-commit", e.head, ...squashBody(main, method, base, e.head)]);
     fetchSync(main, b);
     const sha = resolveRef(c.info, `refs/remotes/origin/${b}`);
     if (!r.ok && !isAncestor(main, e.head, `refs/remotes/origin/${b}`) && prView(main, e.pr)?.state !== "MERGED") {
@@ -497,7 +518,8 @@ async function land(c, t) {
     return true;
   }
   const one = members.length === 1;
-  const merge = () => gh(main, ["pr", "merge", String(prn), `--${one ? t.method : "merge"}`, "--match-head-commit", commit, ...(one ? [] : ["--delete-branch"])]);
+  const body = one ? squashBody(main, t.method, base, commit) : [];
+  const merge = () => gh(main, ["pr", "merge", String(prn), `--${one ? t.method : "merge"}`, "--match-head-commit", commit, ...body, ...(one ? [] : ["--delete-branch"])]);
   let r = merge();
   // Seconds after a push GitHub may still refuse the merge for the head it has not caught up with.
   for (let i = 0; !r.ok && i < 3; i++) { await sleep(Math.min(POLL_MS(), 5000)); r = merge(); }

@@ -11,6 +11,7 @@
 //            annotations?: { <job id>: [{ message }] }, reruns: { <run id>: n }, calls: [argv...],
 //            failGraphql?: text (api graphql fails with it), upToDate?: true (branch protection: a PR must hold its base),
 //            failMerge?: text (the next pr merge fails with it, once),
+//            squashMessage?: "COMMIT_MESSAGES" (default) | "PR_BODY" | "BLANK" (the repo's squash body setting),
 //            logs?: { <run id>: text } (run view <id> --log-failed),
 //            merged?: { checkRuns: [{ name, status, conclusion, check_suite?: { id } }], statuses: [{ context, state }], deployments: [{ id, environment, state, url }] }
 //              (what a merge commit started, as the ship script's after-merge runner reads it through gh api),
@@ -116,7 +117,7 @@ if (group === "pr" && cmd === "view") {
   if (mt.status !== 0) die("Pull request is not mergeable: the merge commit cannot be cleanly created.");
   const tree = mt.stdout.split("\n")[0].trim();
   const parents = has("--squash") ? ["-p", base] : ["-p", base, "-p", sha];
-  const msg = has("--squash") ? `${pr.title} (#${pr.number})` : `Merge pull request #${pr.number} from t/${pr.headRefName}`;
+  const msg = has("--squash") ? `${pr.title} (#${pr.number})${opt("--body") ? `\n\n${opt("--body")}` : ""}` : `Merge pull request #${pr.number} from t/${pr.headRefName}`;
   const commit = git("commit-tree", tree, ...parents, "-m", msg);
   git("update-ref", baseRef, commit, base);
   Object.assign(pr, { state: "MERGED", mergeCommit: commit, lastHead: sha });
@@ -157,6 +158,8 @@ if (group === "pr" && cmd === "view") {
     data = { resolveReviewThread: { thread: { id: t.id, isResolved: true } } };
   } else die(`fake gh: unsupported graphql: ${f.query}`, 2);
   process.stdout.write(JSON.stringify({ data }));
+} else if (group === "api" && cmd === "repos/{owner}/{repo}") {
+  process.stdout.write(`${s.squashMessage ?? "COMMIT_MESSAGES"}\n`);
 } else if (group === "api" && /\/check-runs\/(\d+)\/annotations$/.test(cmd)) {
   process.stdout.write(JSON.stringify(s.annotations?.[/\/check-runs\/(\d+)\//.exec(cmd)[1]] ?? []));
 } else if (group === "pr" && cmd === "edit") {

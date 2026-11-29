@@ -17,7 +17,7 @@ import {
 import * as store from "./store.mjs";
 import { callAt, sameWords, tail } from "./asked.mjs";
 import { answeredInWindow, joinLines, pickLine } from "./answer.mjs";
-import { PICTURE, picturesFindable, picturesLater } from "./pictures.mjs";
+import { PICTURE, PICTURE_NEXT, pastedRef, picturesFindable, picturesLater } from "./pictures.mjs";
 import { MENTION, tempDenial } from "./temp.mjs";
 import * as tmux from "./tmux.mjs";
 import { ACCOUNT_ERRORS, deliverWords, ensureWatcher, homeOf, idOf, inheritHome, label, nameOf, pruneHomes, taskEnv, taskOfQuestion } from "./supervisor.mjs";
@@ -67,16 +67,34 @@ function editFocus(p) {
 }
 
 /**
- * The live peer that owns `top` ahead of this session (earlier continuous
- * presence), if any. `mine` is this session's record in the repo (may be
- * null); a session that set allow-shared for `top` has no blocker there.
+ * The session ids of the current workers of the open tasks whose own worktree is `info.top` (a Codex worker's
+ * thread too, which its hooks report as). A task that works in the main checkout owns nothing there.
  */
-function senior(peers, mine, id, top, now) {
+function taskWorkers(info) {
+  if (isMainCheckout(info)) return new Set();
+  return new Set(store.listTasks().filter((t) => isOpen(t) && t.worktree === info.top).flatMap((t) => {
+    const s = t.sessions?.at(-1);
+    return s && !s.endedAt ? [s.id, s.thread] : [];
+  }));
+}
+
+/**
+ * The live peer that owns `info.top` ahead of this session, if any: in a task's worktree that task's worker,
+ * whoever came first; else the earlier continuous presence. `mine` is this session's record in the repo (may
+ * be null); a session that set allow-shared for the checkout has no blocker there.
+ */
+function senior(peers, mine, id, info, now) {
+  const top = info.top;
   if (mine?.allowShared?.includes(top)) return null;
+  const here = peers.filter((r) => r.checkout === top && isLive(r, now));
+  if (!here.length) return null;
   const mySince = presenceSince(mine, top, now);
-  return peers
-    .filter((r) => r.checkout === top && isLive(r, now) && (r.since < mySince || (r.since === mySince && r.id < id)))
-    .sort((a, b) => a.since - b.since)[0] ?? null;
+  const earlier = (r) => r.since < mySince || (r.since === mySince && r.id < id);
+  const workers = taskWorkers(info);
+  const theirs = here.filter((r) => workers.has(r.id));
+  // Two workers on one worktree settle it between themselves, by seniority.
+  const ahead = workers.has(id) ? theirs.filter(earlier) : theirs.length ? theirs : here.filter(earlier);
+  return ahead.sort((a, b) => a.since - b.since)[0] ?? null;
 }
 
 /**
@@ -88,7 +106,7 @@ function senior(peers, mine, id, top, now) {
 function blocker(g, info, repo, now, mine = store.readRecord(repo.key, g.id)) {
   const others = peersOf(repo.key, g);
   if (isMainCheckout(info) && mainEditsAllowed(info)) return { others, owner: null };
-  return { others, owner: senior(others, mine, g.id, info.top, now) };
+  return { others, owner: senior(others, mine, g.id, info, now) };
 }
 
 function denial(what, owner, info, g, now) {
@@ -180,7 +198,7 @@ function sessionStart(p, now) {
     return `${P} ${who(r)} is also in ${repo.name}, ${state}: ${doing}`;
   })];
   if (peers.length > 5) lines.push(`${P} ...and ${peers.length - 5} more (${cli()} status)`);
-  const owner = senior(peers, rec, g.id, info.top, now);
+  const owner = senior(peers, rec, g.id, info, now);
   if (owner) {
     lines.push(`${P} ${short(owner.id)} is already working in this checkout, so your edits here will be blocked. Create a worktree before editing: ${worktreeCommand(info)}, then cd into it.`);
   } else if (mainGuarded(info)) {
@@ -353,7 +371,7 @@ function promptSubmit(p, now) {
   // A supervisor's `@luke` (or `@t3`) lines go to that task's worker, typed, and never reach its model.
   const home = homeOf(g.id);
   const h = home && ownerLine(home, p) ? home : null;
-  const routed = h ? route(h, g, p.prompt.trim(), now) : null;
+  const routed = h ? route(h, g, p.prompt.trim(), now, p.transcript_path) : null;
   // A finished task's answer comes back through the watcher, which may have ended (no task open, no window left).
   if (routed?.task) ensureWatcher(h);
   if (routed) return routed;
@@ -397,13 +415,21 @@ function sendTo(h, g, id, text, typed = text) {
   return { stop: sent(t, deliverWords(t, typed, { record: () => recordWords(t, text, "supervisor"), mode: g.mode })), task: t };
 }
 
+/** sendTo for a line the owner typed: a picture pasted into it follows as a saved path (pictures.mjs). */
+function sendLine(h, g, id, text, now, transcript) {
+  const ref = transcript ? pastedRef(text, now) : null;
+  const r = sendTo(h, g, id, text, ref ? `${text}\n${PICTURE_NEXT}` : text);
+  if (ref && r.task) picturesLater(h, id, transcript, ref);
+  return r;
+}
+
 /**
  * A line the owner typed in a supervisor: `@luke <text>` (or `@t3 <text>`) goes to that task's worker word
  * for word; `@luke` alone sends every line after it there until a line that is just `@` (the status line
  * names who hears the next
  * line). Returns { stop } when the line went to a task, else null (it is the supervisor's).
  */
-function route(h, g, text, now) {
+function route(h, g, text, now, transcript) {
   const to = store.readHomeFile(h, "reply-to")?.task ?? null;
   if (LEAVE.test(text)) {
     store.writeHomeFile(h, "reply-to", null);
@@ -419,10 +445,10 @@ function route(h, g, text, now) {
   }
   const addressed = ADDRESSED.exec(text);
   const addressedId = addressed && idOf(addressed[1]);
-  if (addressedId) return sendTo(h, g, addressedId, addressed[2]);
+  if (addressedId) return sendLine(h, g, addressedId, addressed[2], now, transcript);
   if (!to || text.startsWith("@") || text.startsWith("/")) return null; // a slash command stays the supervisor's
   if (!reachable(store.readTask(h, to))) { store.writeHomeFile(h, "reply-to", null); return null; }
-  return keyed(h, text, now) ? sendTo(h, g, to, text) : null;
+  return keyed(h, text, now) ? sendLine(h, g, to, text, now, transcript) : null;
 }
 
 // The owner's own words in a worker's picker that are meant for the supervisor ("so this should be its own task").
@@ -478,9 +504,9 @@ function picks(g, p) {
     const reply = picked.some((a) => a.own) ? `\nIf this asks you something, answer with \`${cli()} task note ${id} "reply: <answer>"\`: what you write in this window reaches no one.` : "";
     const pictured = picked.some((a) => a.own && a.said.includes(PICTURE));
     const findable = pictured && picturesFindable(p);
-    const picture = !pictured ? "" : findable ? `\n${P} Their picture comes next, as a saved path: wait for it, and do not search for it.` : `\n${P} rollcall could not save their picture: ask them for it, and do not search for it.`;
+    const picture = !pictured ? "" : findable ? `\n${PICTURE_NEXT}` : `\n${P} rollcall could not save their picture: ask them for it, and do not search for it.`;
     lines.push(`${P} ${sendTo(h, g, id, text, `${text}${reply}${picture}`).stop}`);
-    if (findable) picturesLater(h, id, p);
+    if (findable) picturesLater(h, id, p.transcript_path, p.tool_use_id);
   }
   return lines;
 }

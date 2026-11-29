@@ -1016,3 +1016,46 @@ test("a home quiet for a week closes its open tasks, then drops all but its file
   sweep();
   assert.ok(!existsSync(join(homes, "gamma")));
 });
+
+
+test("a task's worker owns its task's worktree, however late it came: a bystander there is the one sent elsewhere", (t) => {
+  const sb = sandbox(t);
+  const sup = sb.session(sb.root);
+  sup.start();
+  sup.cli(["supervise", "alpha"]);
+  sup.cli(["task", "new", "header", "--repo", sb.main]);
+  const wt = json(sup.cli(["task", "show", "t1", "--json"])).worktree;
+  const file = join(sb.home, "_supervisors/alpha/tasks/t1.json");
+  /** The task's record as start.mjs leaves it: these sessions, the last one its worker. */
+  const workers = (...ids) => write(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), sessions: ids.map((id, i) => ({ id, at: Date.now(), endedAt: i < ids.length - 1 ? Date.now() : null })) }));
+  const bystander = sb.session(wt);
+  bystander.start();
+  const worker = sb.session(wt);
+  workers(worker.id);
+
+  assert.doesNotMatch(worker.start().context ?? "", /your edits here will be blocked/);
+  assert.ok(!denied(worker.pre(join(wt, "src/a.js"))), "the worker edits");
+  assert.ok(!denied(worker.bashPre("git commit -am x")), "and commits");
+  for (const r of [bystander.pre(join(wt, "src/b.js")), bystander.bashPre("git reset --hard")]) {
+    assert.ok(denied(r), "the earlier bystander is blocked");
+    assert.match(reason(r), new RegExp(`session ${worker.short} .*is already working in this checkout`));
+  }
+
+  // A fresh worker takes over: the replaced one, still running and there first, is now the bystander.
+  const fresh = sb.session(wt);
+  workers(worker.id, fresh.id);
+  fresh.start();
+  assert.ok(!denied(fresh.pre(join(wt, "src/a.js"))), "the new worker edits");
+  assert.match(reason(worker.pre(join(wt, "src/a.js"))), new RegExp(`session ${fresh.short}`));
+
+  // A Codex worker's hooks report its thread id, not the id rollcall gave the session.
+  const codex = sb.session(wt);
+  write(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), sessions: [{ id: "rollcall-id", thread: codex.id, at: Date.now(), endedAt: null }] }));
+  codex.start();
+  assert.ok(!denied(codex.pre(join(wt, "src/a.js"))));
+
+  // A finished task owns nothing: seniority again.
+  sup.cli(["task", "close", "t1", "dropped"]);
+  assert.ok(!denied(bystander.pre(join(wt, "src/a.js"))), "the most senior session edits");
+  assert.ok(denied(codex.pre(join(wt, "src/a.js"))));
+});
