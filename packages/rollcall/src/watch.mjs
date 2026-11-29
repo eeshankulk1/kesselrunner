@@ -669,16 +669,14 @@ function reportFile(t) {
   return store.reportPath(t.home, t.id);
 }
 
-/** The report's first line of prose, what a line about it quotes. */
-const reportGist = (t) => clip(t.output.text.split("\n").map((l) => l.replace(/^[#>*\s-]+/, "").trim()).find(Boolean) ?? "", 120);
-
 /** News with no judgment in it: the owner hears it from rollcall. */
 function tellOwner(h, e, t) {
   if (e.kind === "pr-open" && t.state === "pr-open") told(h, t, `${label(t)}: PR open ${t.pr ?? "(no link recorded)"}.`);
   else if (e.kind === "landed" || e.kind === "closed") {
     const report = reportFile(t);
-    if (reportToShow(t)) markReported(h, new Map([[t.id, t.output.at]]));
-    told(h, t, `${label(t)}: ${t.state}${t.pr ? ` (${t.pr})` : ""}.${report ? ` ${reportGist(t)}` : " It saved no report."}`, { report });
+    told(h, t, `${label(t)}: ${t.state}${t.pr ? ` (${t.pr})` : ""}.${report ? "" : " It saved no report."}`, { report });
+    // A summary the owner has not had goes to the chat, where it stays and shows whole.
+    if (reportToShow(t)) store.enqueueWake(h, { task: t.id, kind: "report" });
   } else if (e.kind === "decision") {
     // Its own decision, not one that took its number when each home's list became one.
     const d = allDecisions().find((x) => x.n === e.n && x.home === h && x.from === e.task);
@@ -824,13 +822,13 @@ export function markReported(h, shown) {
   });
 }
 
-/** A new report as a question carries it: where it is and what changed, never its text. */
-function reportNote(t) {
-  const out = reportToShow(t);
+/** A new report as news carries it: where it is, what changed, and its summary, never the rest; then what to do with it. */
+function reportNote(t, how, out = reportToShow(t)) {
   const path = out && reportFile(t);
   if (!path) return "";
   const moved = out.added === undefined ? "" : ` (since the last one: +${out.added} -${out.removed} lines)`;
-  return `\n  Its report: \`${path}\`${moved}: "${reportGist(t)}". Give the owner that path and line first, not the text; read it only if you need it.`;
+  const summary = store.shownSummary(out.text).replace(/^/gm, "    ");
+  return `\n  Its report: \`${path}\`${moved}. Its summary:\n${summary}\n  ${how} Read the rest only if you need it.`;
 }
 
 /** A task's replies a wake names: every one since the first this wake's entries name, else the last. */
@@ -853,7 +851,11 @@ export function wakeText(h, entries, { shown = new Map() } = {}) {
     done.add(key);
     const t = store.readTask(h, e.task);
     if (!t) continue;
-    const note = reportNote(t);
+    // A finish's news is queued only for a summary the supervisor has not had, and stays until a turn handles it:
+    // after a failed turn or a lost prompt it carries the summary again, though reportedAt already marks it sent.
+    const note = e.kind === "report"
+      ? reportNote(t, "Write the owner that summary, as written, and the path, under the task's name.", t.output)
+      : reportNote(t, "Before the picker, write the owner that summary, as written, and the path.");
     const carries = (line) => { if (note) shown.set(t.id, t.output.at); return `${line}${note}`; };
     let line = null;
     if (e.kind === "ask" && t.state === "needs-you" && t.ask) {
@@ -868,6 +870,8 @@ export function wakeText(h, entries, { shown = new Map() } = {}) {
       }
     } else if (e.kind === "stalled" && (t.state === "pr-open" || t.state === "queued")) {
       line = `${label(t)}: its ship has been silent ${duration(Date.now() - e.since) || "a while"}: no push, check or queue event on ${t.pr} (${t.state}). Ask its worker what it waits on: \`rollcall task tell ${t.id} "<question>"\`. One line to the owner.`;
+    } else if (e.kind === "report" && !isOpen(t) && note) {
+      line = carries(`${label(t)} (${t.state}) finished.`);
     } else if (e.kind === "reply") {
       // A finished task's reply too: the owner may have asked it something after it landed. Every reply since the
       // first this wake names, whole when long, since it may be the answer the owner waits on.

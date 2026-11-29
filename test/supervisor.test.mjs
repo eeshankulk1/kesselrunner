@@ -1298,7 +1298,7 @@ test("a finished task's answer to the owner comes back: its reply reaches the su
   assert.equal(w.sup.cli(["task", "output", "t1", "Done."], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "landed"], worker).code, 0);
   look(w);
-  assert.equal(feed(w).at(-1), "yoda · chat header: landed. Done.");
+  assert.equal(feed(w).at(-1), "yoda · chat header: landed.");
   const sid = w.task().sessions[0].id;
   // The worker's own hooks, run by hand so a reply can land inside its turn.
   const hook = (event, payload = {}) => spawnSync(process.execPath, [BIN, "worker-hook", "alpha", "t1", event], { input: JSON.stringify({ session_id: sid, ...payload }), env: w.sup.env, encoding: "utf8" });
@@ -1539,10 +1539,15 @@ test("the status line says which questions wait behind a picker, and what the ow
   look(w);
   const report = join(w.sb.home, "_supervisors/alpha/files/t1/task-report.md");
   const line = statusline(w.sup);
-  assert.match(line, /yoda · chat header: landed\. The header/);
+  assert.match(line, /yoda · chat header: landed\./);
   assert.ok(line.includes(`\x1b]8;;file://${encodeURI(report)}\x1b\\report\x1b]8;;\x1b\\`), line);
   assert.equal(readFileSync(report, "utf8").trim(), "# The header\n\nIt now says Messages.");
-  assert.match(notified(w).at(-1).text, /yoda · chat header: landed\. The header Report: .*task-report\.md/);
+  assert.match(notified(w).at(-1).text, /yoda · chat header: landed\. Report: .*task-report\.md/);
+  // A turn that ends on an API error handled nothing: the next one carries the summary again.
+  w.sup.prompt("what now?");
+  w.sup.hook("stop-failure", "StopFailure", { error: "server_error", last_assistant_message: "API Error: 500" });
+  assert.match(news(w), /yoda · chat header \(landed\) finished\.\n {2}Its report: `.*task-report\.md`.*Its summary:\n {4}It now says Messages\.\n {2}Write the owner that summary, as written, and the path/);
+  assert.doesNotMatch(news(w), /finished/, "a turn handled it");
 });
 
 test("a merged PR lands its task only when the PR held all of its worktree's work: a second PR on the way keeps it open", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
@@ -1620,7 +1625,9 @@ test("a merged PR leaves its task open while its worker runs its after-merge ste
   // Its worker stopped on purpose, without a report: nothing runs, so rollcall lands it and says what nobody confirmed.
   assert.equal(w.start(["t1", "--stop"]).code, 0);
   look(w, env);
-  assert.match(feed(w).at(-1), /^yoda · chat header: landed \(https:\/\/github\.com\/o\/r\/pull\/9\)\. rollcall marked this task landed/);
+  assert.match(feed(w).at(-1), /^yoda · chat header: landed \(https:\/\/github\.com\/o\/r\/pull\/9\)\.$/);
+  look(w);
+  assert.match(news(w), /\(landed\) finished\.\n {2}Its report: .*\n {4}rollcall marked this task landed: .*nothing confirms/);
   assert.equal(w.task().state, "landed");
   assert.equal(w.task().notes.at(-1).text, "landed: its PR merged");
   assert.equal(w.task().output.by, "rollcall");
@@ -1678,7 +1685,9 @@ test("a worker that comes back after a merge and reports nothing lets the task l
   assert.equal(w.task().state, "landed");
   assert.equal(w.claude.prompts().filter((p) => CAME_BACK.test(p)).length, 1);
   assert.match(w.task().output.text, /^rollcall marked this task landed: its PR merged \(https:\/\/github\.com\/o\/r\/pull\/9\)\. Its worker did not report, so nothing confirms its after-merge steps ran/);
-  assert.match(feed(w).at(-1), /^yoda · chat header: landed \(https:\/\/github\.com\/o\/r\/pull\/9\)\. rollcall marked this task landed/);
+  assert.match(feed(w).at(-1), /^yoda · chat header: landed \(https:\/\/github\.com\/o\/r\/pull\/9\)\.$/);
+  look(w);
+  assert.match(news(w), /\(landed\) finished\.\n {2}Its report: .*\n {4}rollcall marked this task landed: .*nothing confirms/);
 });
 
 test("a merge after its worker exited brings the worker back too, once, and a report it saved stands", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
@@ -2501,29 +2510,30 @@ test("the brief: owner files outside the worktree, the header's budget, the owne
   assert.match(brief, /hands its result back before its context passes about 35%/);
 });
 
-test("a report goes to the supervisor as a path and a line, once, and to the owner with the finish; a finish without one says so", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
+test("a report goes to the supervisor as a path and its summary, once, with a question or with the finish; a finish without one says so", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
   const w = world(t);
   const worker = { env: { ROLLCALL_TASK: "alpha:t1" } };
-  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick B.\nOption A costs more."], worker).code, 0);
+  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick B.\nYour step: choose.\n---\nOption A costs more."], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "needs-you", "--question", "A, B or C?"], worker).code, 0);
   const report = join(w.sb.home, "_supervisors/alpha/files/t1/task-report.md");
   const heard = news(w);
   assert.ok(heard.includes(`yoda · chat header needs you: "A, B or C?"`));
   assert.ok(heard.includes(`Its report: \`${report}\``), heard);
-  assert.match(heard, /: "Three options; I pick B\."\. Give the owner that path and line first, not the text/);
-  assert.doesNotMatch(heard, /Option A costs more/, "the path and a line, never the text");
+  assert.match(heard, /Its summary:\n {4}Three options; I pick B\.\n {4}Your step: choose\.\n {2}Before the picker, write the owner that summary, as written, and the path\./);
+  assert.doesNotMatch(heard, /Option A costs more/, "the path and the summary, never the rest");
   assert.match(readFileSync(report, "utf8"), /Option A costs more/);
 
   // A later report says what moved.
-  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick C.\nOption A costs more.\nOption C ships today."], worker).code, 0);
+  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick C.\nYour step: choose.\n---\nOption A costs more.\nOption C ships today."], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "working"], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "needs-you", "--question", "C then?"], worker).code, 0);
-  assert.match(news(w), /\(since the last one: \+2 -1 lines\): "Three options; I pick C\."/);
+  assert.match(news(w), /\(since the last one: \+2 -1 lines\)\. Its summary:\n {4}Three options; I pick C\./);
 
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "closed"], worker).code, 0);
   look(w);
-  assert.equal(feed(w).at(-1), "yoda · chat header: closed. Three options; I pick C.");
-  assert.doesNotMatch(news(w), /Three options/, "the finish is a plain fact: no model turn");
+  assert.equal(feed(w).at(-1), "yoda · chat header: closed.");
+  look(w);
+  assert.doesNotMatch(news(w), /Three options/, "its question already carried that summary");
   // rollcall lands a task whose worker left without a report: the line says so.
   assert.equal(w.sup.cli(["task", "new", "footer", "--repo", w.sb.main]).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t2", "--state", "landed"]).code, 0);

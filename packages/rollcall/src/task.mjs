@@ -724,8 +724,8 @@ function prBlocksClose(t, ctx) {
 }
 
 const reportFirst = (t, state) =>
-  `${t.id} is not ${state} yet: save your report first, then set ${state} again. \`${cli()} task output ${t.id} --file <f>\` with what the owner ` +
-  "needs from this task: what now works and how they see it, what they must check, decide or do next, caveats and follow-ups. The supervisor gives it to them as written.";
+  `${t.id} is not ${state} yet: save your report first, then set ${state} again. \`${cli()} task output ${t.id} --file <f>\`: first a summary the owner ` +
+  `sees whole (${store.STYLE}), then a line \`---\`, then the detail.`;
 
 function output(args, ctx) {
   const t0 = resolve(args.shift(), ctx);
@@ -736,6 +736,10 @@ function output(args, ctx) {
   if (!text.trim()) ctx.fail('usage: rollcall task output <id> ["<text>" | --file <f>]');
   const long = overLimit("a report", text, MAX_WORDS);
   if (long) ctx.fail(`${long}: shorten it`);
+  const summary = store.summaryOf(text);
+  const lines = summary.split("\n").length;
+  const big = overLimit("the report's summary", summary, store.SUMMARY_CHARS) ?? (lines > store.SUMMARY_LINES ? `the report's summary is ${lines} lines, over the limit of ${store.SUMMARY_LINES}` : null);
+  if (big) ctx.fail(`${big}: the owner sees it whole. Open the report with a short summary, then a line \`---\`, then the rest.`);
   const g = ctx.whoAmI();
   mayWrite(t0, g, ctx);
   const t = update(t0, ctx, (t) => { t.output = { at: Date.now(), by: author(t, g), text, ...linesMoved(t.output?.text, text) }; });
@@ -1316,7 +1320,7 @@ export function mergeHold(t, head, w = workerState(t), now = Date.now()) {
 function noWordReport(t, why, w, now) {
   const who = !t.sessions.length ? "No worker ran it" : w?.stopped ? "Its worker was stopped" : "Its worker did not report";
   const text = `rollcall marked this task landed: ${why}${t.pr ? ` (${t.pr})` : ""}. ${who}, so nothing confirms its after-merge steps ran (a deploy watch, a release build). Check those before relying on them.`;
-  return { at: now, by: "rollcall", text: t.output ? `${text}\n\nThe last report before that:\n\n${t.output.text}` : text };
+  return { at: now, by: "rollcall", text: t.output ? `${text}\n\n---\n\nThe last report before that:\n\n${t.output.text}` : text };
 }
 
 /**

@@ -164,6 +164,27 @@ export function writeReport(h, id, text) {
   writeAtomic(reportPath(h, id), text);
 }
 
+/** How an agent words whatever the owner reads. The supervisor skill quotes it. */
+export const STYLE = "Write for someone who has not seen your work. Short: the point first, then a few short lines. Add a line only for a step they must take, or for why something waits or changed. Give a name they have not used a few words of meaning.";
+
+/** The owner sees a report's summary whole, so it has a limit. */
+export const SUMMARY_LINES = 10;
+export const SUMMARY_CHARS = 800;
+/** A report's summary: its lines up to the first `---` line or heading. Headings above it are its title. */
+export function summaryOf(text) {
+  const lines = text.split("\n").map((l) => l.trimEnd());
+  const mark = (l) => /^(#{1,6}\s|-{3,}$)/.test(l);
+  while (lines.length && (!lines[0] || mark(lines[0]))) lines.shift();
+  const end = lines.findIndex(mark);
+  return (end < 0 ? lines : lines.slice(0, end)).join("\n").trim();
+}
+/** The summary as the owner is shown it: one that predates the limit is cut, and says so. */
+export function shownSummary(text) {
+  const whole = summaryOf(text);
+  const cut = clip(whole.split("\n").slice(0, SUMMARY_LINES).join("\n"), SUMMARY_CHARS);
+  return cut === whole ? whole : `${cut}\n(more in the report)`;
+}
+
 /**
  * Finished tasks (landed or closed) go two days after their last change: the PR and the worklog keep what
  * shipped. The files a task left for the owner never go, since project memory cites them by path, and the
