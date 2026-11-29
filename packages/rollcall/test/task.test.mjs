@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shownSummary, summaryOf } from "../src/store.mjs";
 import { BIN, denied, git, reason, sandbox, write } from "./helpers.mjs";
 
 const json = (r) => { assert.equal(r.code, 0, r.stderr); return JSON.parse(r.stdout); };
@@ -289,8 +290,12 @@ test("text over a limit comes back with the limit: a worker's question, a decisi
   write(join(sb.root, "long.txt"), "x".repeat(50_001));
   assert.match(sup.cli(["task", "output", "t1", "--file", join(sb.root, "long.txt")], w).stderr, /a report is 50001 characters, over the limit of 50000/);
   assert.match(sup.cli(["task", "handoff", "t1", "--file", join(sb.root, "long.txt")], w).stderr, /a handoff is 50001 characters, over the limit of 50000/);
+  // The owner sees a report's summary whole, so a report that opens long comes back.
+  assert.match(sup.cli(["task", "output", "t1", "x".repeat(801)], w).stderr, /the report's summary is 801 characters, over the limit of 800: the owner sees it whole\. Open the report with a short summary/);
+  assert.match(sup.cli(["task", "output", "t1", "line\n".repeat(11)], w).stderr, /the report's summary is 11 lines, over the limit of 10/);
   assert.equal(show().output, null);
   assert.equal(show().notes.length, 0);
+  assert.equal(sup.cli(["task", "output", "t1", `# Header\n\nShort.\n---\n${"x".repeat(5000)}`], w).code, 0, "only the summary has the limit");
 });
 
 test("a wait on the owner names what it waits for: needs-you with no question is refused", (t) => {
@@ -822,7 +827,7 @@ test("a worker saves its report before it finishes its task; the supervisor and 
   const w = workerEnv("alpha", "t1");
   const landed = sup.cli(["task", "set", "t1", "--state", "landed"], w);
   assert.equal(landed.code, 1);
-  assert.match(landed.stderr, /t1 is not landed yet: save your report first, then set landed again\. `.*task output t1 --file <f>` with what the owner needs from this task: what now works/);
+  assert.match(landed.stderr, /t1 is not landed yet: save your report first, then set landed again\. `.*task output t1 --file <f>`: first a summary the owner sees whole \(Write for someone who has not seen your work\./);
   assert.match(sup.cli(["task", "close", "t1"], w).stderr, /t1 is not closed yet: save your report first/);
   assert.equal(json(sup.cli(["task", "show", "t1", "--json"])).state, "working");
   assert.deepEqual(wakes(sb, "alpha"), [], "a refused finish is no news");
@@ -1015,4 +1020,12 @@ test("a home quiet for a week closes its open tasks, then drops all but its file
   age("gamma");
   sweep();
   assert.ok(!existsSync(join(homes, "gamma")));
+});
+
+test("a report's summary is what comes before its first rule or heading; an old long one is shown cut, and says so", () => {
+  assert.equal(summaryOf("# Title\n\nYour step:\n1. Plug in.\n\nThe campaign waits.\n\n## Detail\nmore"), "Your step:\n1. Plug in.\n\nThe campaign waits.");
+  assert.equal(summaryOf("Done.\n---\nmore"), "Done.");
+  assert.equal(summaryOf("# The header\n\nIt now says Messages.\n"), "It now says Messages.");
+  assert.equal(shownSummary("Done."), "Done.");
+  assert.match(shownSummary("line\n".repeat(30)), /^(line\n){10}\(more in the report\)$/);
 });

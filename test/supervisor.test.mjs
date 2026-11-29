@@ -2466,21 +2466,21 @@ test("the brief: owner files outside the worktree, the header's budget, the owne
 test("a report goes to the supervisor as a path and a line, once, and to the owner with the finish; a finish without one says so", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
   const w = world(t);
   const worker = { env: { ROLLCALL_TASK: "alpha:t1" } };
-  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick B.\nOption A costs more."], worker).code, 0);
+  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick B.\nYour step: choose.\n---\nOption A costs more."], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "needs-you", "--question", "A, B or C?"], worker).code, 0);
   const report = join(w.sb.home, "_supervisors/alpha/files/t1/task-report.md");
   const heard = news(w);
   assert.ok(heard.includes(`yoda · chat header needs you: "A, B or C?"`));
   assert.ok(heard.includes(`Its report: \`${report}\``), heard);
-  assert.match(heard, /: "Three options; I pick B\."\. Give the owner that path and line first, not the text/);
-  assert.doesNotMatch(heard, /Option A costs more/, "the path and a line, never the text");
+  assert.match(heard, /Its summary:\n {4}Three options; I pick B\.\n {4}Your step: choose\.\n {2}Before the picker, write the owner that summary, as written, and the path\./);
+  assert.doesNotMatch(heard, /Option A costs more/, "the path and the summary, never the rest");
   assert.match(readFileSync(report, "utf8"), /Option A costs more/);
 
   // A later report says what moved.
-  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick C.\nOption A costs more.\nOption C ships today."], worker).code, 0);
+  assert.equal(w.sup.cli(["task", "output", "t1", "Three options; I pick C.\nYour step: choose.\n---\nOption A costs more.\nOption C ships today."], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "working"], worker).code, 0);
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "needs-you", "--question", "C then?"], worker).code, 0);
-  assert.match(news(w), /\(since the last one: \+2 -1 lines\): "Three options; I pick C\."/);
+  assert.match(news(w), /\(since the last one: \+2 -1 lines\)\. Its summary:\n {4}Three options; I pick C\./);
 
   assert.equal(w.sup.cli(["task", "set", "t1", "--state", "closed"], worker).code, 0);
   look(w);

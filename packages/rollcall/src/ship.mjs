@@ -64,7 +64,7 @@ function afterOutcome(key, a, kind, text) {
       const x = store.readTask(h, id);
       if (!isOpen(x)) return null;
       const body = `rollcall's ship script: ${text}`;
-      x.output = { at: now, by: x.output?.by ?? "rollcall", text: x.output ? `${x.output.text}\n\n${body}` : body };
+      x.output = { at: now, by: x.output?.by ?? "rollcall", text: x.output ? `${x.output.text}\n\n---\n\n${body}` : body };
       x.merged = { key: a.sha ?? x.pr ?? "its work", at: now, pr: x.pr ?? null, why: "its ship finished" };
       const asks = x.state === "needs-you" ? [] : wordsSinceAnswer(x);
       if (asks.length && (x.state === "working" || transition(x, "merged-more-to-do", { now }))) {

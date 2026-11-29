@@ -824,13 +824,14 @@ export function markReported(h, shown) {
   });
 }
 
-/** A new report as a question carries it: where it is and what changed, never its text. */
+/** A new report as a question carries it: where it is, what changed, and its summary, never the rest. */
 function reportNote(t) {
   const out = reportToShow(t);
   const path = out && reportFile(t);
   if (!path) return "";
   const moved = out.added === undefined ? "" : ` (since the last one: +${out.added} -${out.removed} lines)`;
-  return `\n  Its report: \`${path}\`${moved}: "${reportGist(t)}". Give the owner that path and line first, not the text; read it only if you need it.`;
+  const summary = store.shownSummary(out.text).replace(/^/gm, "    ");
+  return `\n  Its report: \`${path}\`${moved}. Its summary:\n${summary}\n  Before the picker, write the owner that summary, as written, and the path. Read the rest only if you need it.`;
 }
 
 /** A task's replies a wake names: every one since the first this wake's entries name, else the last. */

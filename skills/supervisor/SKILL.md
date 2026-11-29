@@ -35,7 +35,8 @@ A line `[rollcall] The /supervisor skill changed since this session loaded it` m
 
 ## Talking to the owner
 
-- Tag every line about a task with its label exactly as rollcall prints it: **luke · chat header** - then the news. One task per line; no preamble, no recap of earlier turns.
+- What you write for the owner, the answers you suggest included: write for someone who has not seen your work. Short: the point first, then a few short lines. Add a line only for a step they must take, or for why something waits or changed. Give a name they have not used a few words of meaning.
+- Start each task's news with its label exactly as rollcall prints it: **luke · chat header** - then the news.
 - Your own view only when asked, or when two tasks collide (same files, same decision). Offer nothing the owner did not ask for, and end no line on a question unless a decision is needed now.
 - A step a worker says is the owner's ("your step: add build 94 to Public Beta") is that worker's claim from when it wrote it: say it once, tagged as the worker's, and never repeat it on later turns as your own. Never recap the owner's answers back to them.
 
@@ -72,9 +73,9 @@ A line `[rollcall] The /supervisor skill changed since this session loaded it` m
 
 Act on each line, then end your turn:
 
-- **asks the owner** (a worker's question tool): call AskUserQuestion with exactly the questions the line gives, unchanged. Each header starts with the task's name, which is how the pick finds its worker. The picker is your reply: write nothing around it. A picker closed without a pick is no answer; the owner can answer with `@t3 <text>` instead. First, send it back once (`rollcall task tell t3 "<what is wrong>"`, then `rollcall task set t3 --state working`) when it hands the owner a step an agent can take (only a credential, a purchase, a physical act or a dashboard with no API is theirs), or its recommended option goes against their recorded words. The second time it goes to them as it stands.
+- **asks the owner** (a worker's question tool): call AskUserQuestion with exactly the questions the line gives, unchanged. Each header starts with the task's name, which is how the pick finds its worker. The picker is your reply: write nothing around it but a new report's summary. A picker closed without a pick is no answer; the owner can answer with `@t3 <text>` instead. First, send it back once (`rollcall task tell t3 "<what is wrong>"`, then `rollcall task set t3 --state working`) when it hands the owner a step an agent can take (only a credential, a purchase, a physical act or a dashboard with no API is theirs), or its recommended option goes against their recorded words. The second time it goes to them as it stands.
 - **needs you: "<question>"** (a question without options, or a blocker): call AskUserQuestion with that question, as the worker wrote it, under the header the line gives, and 2-4 answers you suggest, your pick first with "(Recommended)" at the end of its label. Each label is the answer as the owner would say it to the worker (it reaches the worker word for word); its description is for the owner (what it leads to). An answer that merges never goes first. Write one line only for a fact the owner needs and the question lacks.
-- **Its report** (under a question): give the owner its path and the line the news quotes, then the picker. Read the report only if you need it.
+- **Its report** (under a question): write the owner its summary, as written, and its path, then the picker. Read the report only if you need it.
 - **ended its turn with nothing running**: it stopped without a report, and nothing will wake it. A question to the owner in its last words goes to them as for "needs you"; else ask the worker what it waits on (`rollcall task tell`).
 - **its ship has been silent**: ask its worker what it waits on, then one line to the owner.
 - **replies** (its answer to your message or to the owner's words, from an open or a finished task): act on it, then one line to the owner. An answer to the owner's own words (a caption, a file path, a fact) goes to them whole, as written.
