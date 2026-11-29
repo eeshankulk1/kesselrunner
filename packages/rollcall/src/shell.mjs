@@ -25,7 +25,9 @@ const READ_ONLY = {
 // git global options that take a separate value.
 const VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
 
-const SEP = Symbol("sep"), OPEN = Symbol("open"), CLOSE = Symbol("close");
+// What ends a command: `;` or a newline (SEP), `&&` or `||` (AND), a pipe (PIPE), `&` (BG).
+const SEP = Symbol("sep"), AND = Symbol("and"), PIPE = Symbol("pipe"), BG = Symbol("bg"), OPEN = Symbol("open"), CLOSE = Symbol("close");
+const ENDS = new Set([SEP, AND, PIPE, BG]);
 // Stands in for the output of $(...) or `...` inside a word: its value is unknown.
 const DYNAMIC = "\u0000";
 const QUOTED = "\u0001";
@@ -48,7 +50,7 @@ function skipBodies(cmd, nl, heredocs) {
 }
 
 /**
- * Words (strings) and SEP/OPEN/CLOSE markers, read the way the shell reads
+ * Words (strings) and the markers above, read the way the shell reads
  * them, or null when the quoting does not balance. `$(...)` and backticks open
  * a nested context with their own quote state (so `"$(cat <<'EOF' ...)"`
  * parses correctly); `(`/`)` mark subshells; heredoc bodies are skipped as data.
@@ -66,6 +68,8 @@ function lex(cmd) {
   let word = null, plain = null; // `plain` mirrors `word` with quoted characters masked
   let heredocs = [], delimNext = null;
   const add = (c, quoted) => { word = (word ?? "") + c; plain = (plain ?? "") + (quoted ? QUOTED : c); };
+  // A `$` the shell takes literally ('$S', \$S) is no variable to look up: it reads as unknown, like $(...).
+  const literal = (c) => add(c === "$" ? DYNAMIC : c, true);
   const active = () => (cases.length && cases.at(-1).depth === stack.length ? cases.at(-1) : null);
   const end = () => {
     if (word === null) return;
@@ -91,17 +95,17 @@ function lex(cmd) {
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     const ctx = stack.at(-1);
-    if (ctx.quote === "'") { if (c === "'") ctx.quote = null; else add(c, true); continue; }
+    if (ctx.quote === "'") { if (c === "'") ctx.quote = null; else literal(c); continue; }
     if (ctx.quote === '"') {
       if (c === '"') ctx.quote = null;
-      else if (c === "\\" && i + 1 < cmd.length) add(cmd[++i], true);
+      else if (c === "\\" && i + 1 < cmd.length) literal(cmd[++i]);
       else if (c === "$" && cmd[i + 1] === "(") { i++; open({ quote: null, tick: false }); }
       else if (c === "`") open({ quote: null, tick: true });
       else add(c, true);
       continue;
     }
     if (c === "'" || c === '"') { ctx.quote = c; word ??= ""; plain ??= ""; }
-    else if (c === "\\" && i + 1 < cmd.length) { if (cmd[i + 1] === "\n") i++; else add(cmd[++i], true); }
+    else if (c === "\\" && i + 1 < cmd.length) { if (cmd[i + 1] === "\n") i++; else literal(cmd[++i]); }
     else if (c === "$" && cmd[i + 1] === "(") { i++; open({ quote: null, tick: false }); }
     else if (c === "`") { if (ctx.tick) close(); else open({ quote: null, tick: true }); }
     else if (c === "(") { end(); out.push(OPEN); stack.push({ quote: null, tick: false }); }
@@ -115,9 +119,16 @@ function lex(cmd) {
       out.push(SEP);
     }
     else if (c === ")") close();
-    else if (c === "\n") { end(); out.push(SEP); pending = null; i = skipBodies(cmd, i, heredocs); heredocs = []; }
+    // After `&&`, `||` or `|` a newline only continues the line.
+    else if (c === "\n") { end(); if (out.at(-1) !== AND && out.at(-1) !== PIPE) out.push(SEP); pending = null; i = skipBodies(cmd, i, heredocs); heredocs = []; }
     else if (c === ";" && cmd[i + 1] === ";") { end(); i++; const a = active(); if (a) a.expect = true; out.push(SEP); pending = null; }
-    else if (c === ";" || c === "&" || c === "|") { end(); out.push(SEP); pending = null; }
+    else if (c === ";" || c === "&" || c === "|") {
+      end();
+      const twice = c !== ";" && cmd[i + 1] === c;
+      if (twice || (c === "|" && cmd[i + 1] === "&")) i++; // `&&`, `||`, `|&`
+      out.push(c === ";" ? SEP : twice ? AND : c === "|" ? PIPE : BG);
+      pending = null;
+    }
     else if (c === " " || c === "\t" || c === "\r") end();
     // A `#` at the start of a word (unquoted, not glued to prior text) starts a comment: everything to
     // the end of the line is inert, not a command - so its content can never trigger or hide a mutation.
@@ -141,48 +152,85 @@ function move(base, p) {
 
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
+const REBINDS = new Set(["for", "select", "read", "unset", "local", "declare", "typeset", "readonly", "export", "printf", "mapfile", "readarray", "getopts"]);
+// Run code the line does not show, which can set any name.
+const WIPES = new Set(["eval", "source", ".", "let", "builtin"]);
+// Past one of these, what runs is not what the line reads in order.
+const COMPOUND = new Set(["if", "case", "while", "until", "for", "select", "function", "{"]);
 /** `w` with each `$NAME` / `${NAME}` that `vars` knows replaced by its value. */
 const substitute = (w, vars) => w.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (m, a, b) => vars[a ?? b] ?? m);
 
 /**
  * Each simple command in `cmd` as { dir, words, vars }: the directory it runs in (`cd` followed; null once
  * unknown), its words after any FOO=bar, env or command prefix, and the variables a plain assignment set
- * before it (`S=/x; rm "$S/y"`). Null when the quoting does not balance.
+ * before it (`S=/x; rm "$S/y"`). A `cd` follows only a variable whose assignment certainly ran: not one after
+ * `&&`, `||` or a pipe, in a pipe or the background, or ahead of an if, loop, case or `{ }`.
+ * Null when the quoting does not balance.
  */
 function commands(cmd, cwd) {
   const items = lex(cmd);
   if (!items) return null;
-  const found = [], saved = [], vars = {};
-  let dir = cwd, prev = cwd, seg = [];
-  const flush = () => {
+  const found = [], saved = [];
+  // `vars`: every value a plain assignment set; `certain`: those a `cd` may follow.
+  let vars = {}, certain = {};
+  let dir = cwd, prev = cwd, seg = [], before = SEP, branched = false;
+  const forget = (name) => { delete vars[name]; delete certain[name]; };
+  const flush = (after) => {
     const s = seg;
     seg = [];
+    if (COMPOUND.has(s[0])) branched = true;
     let i = 0;
+    for (const w of s) { // `S+=x` appends to what the line cannot show once known
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)\+=/.exec(w);
+      if (m) forget(m[1]); else if (!ASSIGN.test(w)) break;
+    }
     while (i < s.length && ASSIGN.test(s[i])) i++; // FOO=bar prefixes
     const assigns = i === s.length ? s : s[i] === "export" && s.slice(i + 1).every((w) => ASSIGN.test(w)) ? s.slice(i + 1) : null;
     if (assigns) {
-      for (const a of assigns) { const eq = a.indexOf("="); vars[a.slice(0, eq)] = substitute(a.slice(eq + 1), vars); }
+      const ran = (before === SEP || before === BG) && after !== PIPE && after !== BG;
+      for (const a of assigns) {
+        const eq = a.indexOf("="), name = a.slice(0, eq), value = a.slice(eq + 1);
+        vars[name] = substitute(value, vars);
+        if (ran) certain[name] = substitute(value, certain); else delete certain[name];
+      }
       return;
     }
     while (KEYWORDS.has(s[i])) i++; // `do rm ...`, `then git reset ...`
     if (s[i] === "env" || s[i] === "command") i++;
     const words = s.slice(i);
+    // A name a loop, `read` or a builtin binds again no longer holds the value assigned before.
+    if (WIPES.has(words[0])) { vars = {}; certain = {}; }
+    else if (REBINDS.has(words[0])) for (const w of words.slice(1)) forget(w.replace(/\+?=.*/s, ""));
     if (words[0] === "cd") {
-      const arg = words[1];
-      const next = arg === "-" ? prev : move(dir, arg ?? "~");
+      const args = words.slice(1);
+      while (/^-[LPe@]+$/.test(args[0] ?? "")) args.shift();
+      if (args[0] === "--") args.shift();
+      const arg = args[0];
+      // `cd "$S"` after `S=/x` goes to /x; a variable the command never set stays unknown.
+      const to = arg && substitute(arg, branched ? {} : certain);
+      const next = arg === "-" ? prev : to === "" ? null : move(dir, to ?? "~");
       prev = dir;
       dir = next;
       return;
     }
     found.push({ dir, words, vars: { ...vars } });
   };
-  for (const it of items) {
-    if (it === SEP) flush();
-    else if (it === OPEN) { flush(); saved.push([dir, prev]); }
-    else if (it === CLOSE) { flush(); if (saved.length) [dir, prev] = saved.pop(); }
+  for (let k = 0; k < items.length; k++) {
+    const it = items[k];
+    if (ENDS.has(it)) { flush(it); before = it; }
+    else if (it === OPEN) {
+      // `((` may be arithmetic that assigns, and `name()` defines a body that runs later: `cd` follows no variable after either.
+      if (items[k - 1] === OPEN || (seg.length === 1 && items[k + 1] === CLOSE)) branched = true;
+      flush(it);
+      saved.push([dir, prev, { ...vars }, { ...certain }]);
+    }
+    else if (it === CLOSE) {
+      flush(it);
+      if (saved.length) [dir, prev, vars, certain] = saved.pop(); // a subshell's or $(...)'s assignments end with it
+    }
     else seg.push(it);
   }
-  flush();
+  flush(SEP);
   return found;
 }
 
