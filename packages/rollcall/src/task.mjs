@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { asksText, promptAuthor } from "./asked.mjs";
 import { addComment, commentsCommand, commentsLine, readComments } from "./comments.mjs";
 import { defaultBranch, fetchSync, gitSync, locate, mainCheckout, mainSha, repoKey } from "./git.mjs";
+import { PICTURE_NEXT, pastedRef, picturesLater } from "./pictures.mjs";
 import { BIN, P, ago, cli, short } from "./session.mjs";
 import { sameProcess } from "./proc.mjs";
 import { STATES, allowed, isOpen, transition } from "./state.mjs";
@@ -942,7 +943,10 @@ function relay(args, ctx) {
   if (part !== null && (!part || !said.text.includes(part))) ctx.fail(`task relay types the owner's own words only: that text is not part of their last line ("${store.clip(store.oneLine(said.text), 120)}")`);
   if (!isOpen(t) && !t.sessions.length) ctx.fail(`${t.id} is ${t.state} and never had a worker`);
   const text = part ?? said.text;
-  const r = deliverWords(t, text, { record: (x) => recordWords(t, x, "supervisor"), mode: g.mode ?? null });
+  // A picture pasted into that line follows as a saved path (pictures.mjs); the record keeps the words alone.
+  const ref = g.transcript ? pastedRef(text, said.at) : null;
+  const r = deliverWords(t, ref ? `${text}\n${PICTURE_NEXT}` : text, { record: () => recordWords(t, text, "supervisor"), mode: g.mode ?? null });
+  if (ref) picturesLater(t.home, t.id, g.transcript, ref);
   ctx.say(r.ok ? `${t.id}: the owner's words ${r.how === "held" ? `wait for its worker (${r.why})` : r.how === "resumed" ? "resumed its stopped worker" : r.how === "fresh" ? "go to a fresh worker, which starts with them in its brief" : "were typed into its worker"}: "${store.clip(store.oneLine(text), 120)}"` : `${t.id}: the owner's words are recorded, but ${r.why}`);
   return r.ok ? 0 : 1;
 }
