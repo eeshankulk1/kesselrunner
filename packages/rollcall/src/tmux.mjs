@@ -44,26 +44,28 @@ export const absence = (err) => NO_SESSION.test(err) ? "session" : NO_SERVER.tes
 /**
  * tmux servers still running for rollcall's socket name: [pid]. The server is the tmux process that leads its own
  * session (it detaches from the client that started it, which ps marks "s"); its arguments are that client's, so
- * they name the socket.
+ * they name the socket. A pane's process is a fork of the server and leads its own session too: until it execs it
+ * has the server's name, arguments and sockets, so a match whose parent also matched is no server.
  */
 export function serverPids() {
-  const r = spawnSync("ps", ["-axo", "pid=,stat=,args="], { encoding: "utf8", timeout: 5000 });
-  const out = [];
+  const r = spawnSync("ps", ["-axo", "pid=,ppid=,stat=,args="], { encoding: "utf8", timeout: 5000 });
+  const found = new Map(); // pid -> its parent's
   for (const line of (r.stdout ?? "").split("\n")) {
-    const m = /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!m || !m[2].includes("s") || !/(^|\/)tmux$/.test(m[3])) continue;
-    const args = m[4].split(/\s+/);
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!m || !m[3].includes("s") || !/(^|\/)tmux$/.test(m[4])) continue;
+    const args = m[5].split(/\s+/);
     const i = args.indexOf("-L");
-    if (i >= 0 && args[i + 1] === SOCKET()) out.push(Number(m[1]));
+    if (i >= 0 && args[i + 1] === SOCKET()) found.set(Number(m[1]), Number(m[2]));
   }
-  return out.length ? out : procServerPids();
+  const all = found.size ? found : procServers();
+  return [...all].filter(([, parent]) => !all.has(parent)).map(([pid]) => pid);
 }
 
 /**
  * Linux retitles a tmux server "tmux: server", which drops "-L <socket>" from ps. The kernel's socket table still
  * lists the server's socket by path (deleted or not), and the server's descriptors name it by inode.
  */
-function procServerPids() {
+function procServers() {
   const inodes = new Set();
   try {
     for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
@@ -71,12 +73,14 @@ function procServerPids() {
       if (f[7] && f[7].split("/").pop() === SOCKET() && f[7].includes("/tmux-")) inodes.add(f[6]);
     }
   } catch { return []; }
-  const out = [];
+  const out = new Map();
   if (!inodes.size) return out;
   for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
     try {
       if (!readFileSync(`/proc/${pid}/comm`, "utf8").startsWith("tmux")) continue;
-      if (readdirSync(`/proc/${pid}/fd`).some((fd) => { try { return inodes.has(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch { return false; } })) out.push(Number(pid));
+      if (!readdirSync(`/proc/${pid}/fd`).some((fd) => { try { return inodes.has(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch { return false; } })) continue;
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8"); // "pid (comm) state ppid ...", and comm may hold spaces
+      out.set(Number(pid), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
     } catch {}
   }
   return out;

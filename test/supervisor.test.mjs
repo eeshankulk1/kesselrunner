@@ -15,7 +15,8 @@
 // first window of its home's tmux session, continues or resumes it, and closes it cleanly.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2779,6 +2780,20 @@ test("a tmux server that lost its socket gets it back: a new window joins its wi
   // Another home's first window on the same server: no session yet, the server answers, so no new server.
   assert.ok(m.runInWindow("two", "t1", "/", ["sleep", "300"]).ok);
   assert.deepEqual(m.serverPids(), [first]);
+});
+
+test("a pane's fork that has not run its program yet is not a second server", async (t) => {
+  const { m, socket } = await ownSocket(t);
+  // ps as it reads between the server's fork and the pane's exec: the child has the server's arguments and leads
+  // its own session. It made revive() signal a pane, and the lost-socket test above fail on CI.
+  const bin = mkdtempSync(join(tmpdir(), "fake-ps-"));
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }); });
+  // Pids no system hands out: nothing here may signal a real process.
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\ncat <<'EOF'\n  900000100         1 Ss   tmux -L ${socket} new-session -d\n  900000111 900000100 Rs   tmux -L ${socket} new-session -d\n  900000120 900000100 Ss   sleep 300\nEOF\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  try { assert.deepEqual(m.serverPids(), [900000100]); }
+  finally { process.env.PATH = path; } // before ownSocket's cleanup, which signals what serverPids names
 });
 
 test("a tmux server that does not answer keeps its windows: nothing reads them as gone and nothing starts a second server", { skip: !HAS_TMUX && "tmux is not installed" }, async (t) => {
