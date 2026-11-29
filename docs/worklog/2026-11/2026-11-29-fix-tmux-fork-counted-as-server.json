@@ -1,0 +1,1 @@
+{"date":"2026-11-29","project":"kesselrunner","summary":"rollcall no longer counts a tmux pane process that has not yet run its program as a second tmux server, so it does not signal it as a server that lost its socket.","pr":0,"why":"A check on main after #49 saw two servers; the cause is read from the CI log, not reproduced."}

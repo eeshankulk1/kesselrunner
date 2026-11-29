@@ -78,7 +78,7 @@ The same setup also runs in OpenAI Codex, and each helper agent can run on a Cod
 
 ## Contributing
 
-Changes to the shared skills, agents and instructions go through PRs on this repo. Once merged, everyone picks them up on their next session start.
+Changes to the shared skills, agents and instructions go through PRs on this repo. Once merged, everyone picks them up on their next session start. See [CONTRIBUTING](.github/CONTRIBUTING.md), and report a vulnerability as [SECURITY](.github/SECURITY.md) says.
 
 ## License
 
